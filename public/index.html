@@ -1,0 +1,1025 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>debug-provider · prompt inspector</title>
+<script src="https://cdn.jsdelivr.net/npm/marked@13.0.3/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
+  <script>
+    // Monaco's recommended AMD-loader setup. We expose a promise so the
+    // renderer can wait for monaco to be ready before creating editors.
+    require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs' } });
+// Race the AMD load against a 10s timeout so a stuck CDN doesn't strand
+    // users with infinite "Loading editor…" spinners.
+    window.__monacoReady = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Monaco load timeout')), 10000);
+      require(['vs/editor/editor.main'], () => {
+        clearTimeout(timer);
+        try {
+          monaco.editor.defineTheme('debug-dark', {
+            base: 'vs-dark',
+            inherit: true,
+            rules: [],
+            colors: {
+              'editor.background': '#0d1117',
+              'editor.lineNumberBackground': '#161b22',
+              'editorGutter.background': '#0d1117',
+              'diffEditor.insertedTextBackground': '#2ea04333',
+              'diffEditor.removedTextBackground': '#f8514933',
+              'diffEditorGutter.insertedLineBackground': '#2ea04322',
+              'diffEditorGutter.removedLineBackground': '#f8514922',
+            },
+          });
+        } catch {}
+        resolve(window.monaco);
+      }, () => {
+        clearTimeout(timer);
+        reject(new Error('Monaco AMD load failed'));
+      });
+    });
+  </script>
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #161b22;
+    --panel-2: #1c232c;
+    --border: #2a313a;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --accent-2: #79c0ff;
+    --add: #2ea043;
+    --remove: #f85149;
+    --warn: #d29922;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 14px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+  .topbar h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  .topbar .spacer { flex: 1; }
+  .topbar button { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .topbar button:hover { background: var(--border); }
+  .topbar .count { color: var(--muted); font-size: 12px; }
+  main { padding: 20px; max-width: 1400px; margin: 0 auto; }
+  .layout { display: grid; grid-template-columns: 360px 1fr; gap: 20px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .panel h2 { margin: 0; padding: 12px 16px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--border); }
+  .list { max-height: calc(100vh - 140px); overflow-y: auto; }
+  .list-item { padding: 10px 16px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .list-item:hover { background: var(--panel-2); }
+  .list-item.selected { background: rgba(88,166,255,0.12); border-left: 3px solid var(--accent); padding-left: 13px; }
+  .list-item .meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .list-item .endpoint { color: var(--accent-2); font-family: ui-monospace, monospace; font-size: 12px; }
+  .list-item .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--panel-2); border: 1px solid var(--border); margin-right: 4px; }
+  .list-item .pill.stream { background: rgba(46,160,67,0.15); border-color: var(--add); color: var(--add); }
+  .list-item .label { font-size: 12px; color: var(--warn); margin: 4px 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .detail-actions { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .detail-actions input { flex: 1; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 13px; font-family: inherit; }
+  .detail-actions input:focus { outline: none; border-color: var(--accent); }
+  .detail-actions button { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .detail-actions button:hover { background: var(--border); }
+  .detail-actions button.danger { color: var(--remove); border-color: var(--remove); }
+  .detail-actions button.danger:hover { background: rgba(248,81,73,0.15); }
+  .detail-actions button.primary { background: var(--accent); color: #0b0e13; border-color: var(--accent); }
+  .detail-actions button.primary:hover { background: var(--accent-2); }
+  .detail-actions .save-status { font-size: 12px; color: var(--muted); min-width: 60px; }
+  .empty { padding: 32px; text-align: center; color: var(--muted); }
+  .detail { padding: 16px; }
+  .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 16px; margin-bottom: 16px; }
+  .kv .k { color: var(--muted); font-size: 12px; }
+  .kv .v { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+  .role-bar { display: flex; height: 28px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); margin: 8px 0 16px; }
+  .role-bar > div { display: flex; align-items: center; justify-content: center; font-size: 11px; color: white; padding: 0 6px; white-space: nowrap; overflow: hidden; }
+  .role-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+  .role-legend .item { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .role-legend .swatch { width: 12px; height: 12px; border-radius: 3px; }
+  .seg { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin-bottom: 10px; }
+  .seg .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .seg .head .role { font-weight: 600; }
+  .seg .head .stats { color: var(--muted); font-size: 12px; }
+  .seg pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; color: var(--text); max-height: 320px; overflow-y: auto; }
+  pre.json { background: #0b0e13; padding: 12px; border-radius: 6px; max-height: 400px; overflow: auto; font-size: 12px; } /* legacy alias — superseded by pre.codeblock */
+  .diff-controls { display: flex; gap: 8px; align-items: center; padding: 12px 16px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
+  .diff-controls select { background: var(--panel); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; border-radius: 6px; font-family: inherit; font-size: 13px; min-width: 240px; }
+  .diff-controls button { background: var(--accent); color: #0b0e13; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px; }
+  .diff-controls button:disabled { background: var(--border); color: var(--muted); cursor: not-allowed; }
+  /* Loading state */
+  .loading-overlay { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 40px 20px; color: var(--muted); font-size: 14px; }
+  .spinner { width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite; flex-shrink: 0; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .diff-controls.loading button:not(.active) { opacity: 0.5; pointer-events: none; }
+  .diff-line { display: block; padding: 0 12px; font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; }
+  .diff-line.add { background: rgba(46,160,67,0.15); color: #7ee787; }
+  .diff-line.remove { background: rgba(248,81,73,0.15); color: #ffa198; }
+  .diff-line.neutral { color: var(--text); }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .stat { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
+  .stat .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .stat .value { font-size: 20px; font-weight: 600; margin-top: 4px; }
+  .tabs { display: flex; gap: 4px; padding: 8px 12px 0; background: var(--panel); border: 1px solid var(--border); border-bottom: none; border-radius: 8px 8px 0 0; }
+  .tab { padding: 8px 14px; cursor: pointer; border-radius: 6px 6px 0 0; font-size: 13px; color: var(--muted); }
+  .tab.active { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-bottom: none; }
+  .tab-body { background: var(--panel); border: 1px solid var(--border); border-radius: 0 8px 8px 8px; padding: 16px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--panel-2); border: 1px solid var(--border); margin-right: 4px; }
+  .pill.role-system { background: rgba(210,153,34,0.18); border-color: var(--warn); color: #e3b341; }
+  .pill.role-user { background: rgba(88,166,255,0.18); border-color: var(--accent); color: var(--accent-2); }
+  .pill.role-assistant { background: rgba(46,160,67,0.18); border-color: var(--add); color: #7ee787; }
+  .pill.role-tool { background: rgba(248,81,73,0.18); border-color: var(--remove); color: #ffa198; }
+  .pill.role-developer { background: rgba(139,148,158,0.18); border-color: var(--muted); color: #c9d1d9; }
+  .pill.role-tools { background: rgba(163,113,247,0.18); border-color: #a371f7; color: #a371f7; }
+  .tool-def { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin-bottom: 8px; }
+  .tool-def .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .tool-def .name { font-weight: 600; font-family: ui-monospace, monospace; }
+  .tool-def .stats { color: var(--muted); font-size: 12px; }
+  .tool-def .desc { font-size: 12px; color: var(--text); margin: 4px 0; }
+  .tool-def pre { margin: 6px 0 0; font-size: 11px; max-height: 160px; overflow: auto; }
+  .tool-call { background: var(--panel-2); border-left: 3px solid var(--warn); padding: 8px 10px; margin: 6px 0; border-radius: 4px; }
+  .tool-call .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .tool-call .head .name { color: var(--warn); font-family: ui-monospace, monospace; font-weight: 600; }
+  .tool-call .head .id { color: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; }
+  .tool-call .head .stats { color: var(--muted); font-size: 11px; }
+  .tool-call pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; }
+  .tool-result-meta { color: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+  .tool-result-meta .unlinked { color: var(--remove); }
+  /* Markdown prose */
+  .md { color: var(--text); font-size: 13px; line-height: 1.55; word-break: break-word; }
+  .md p { margin: 0 0 8px; }
+  .md p:last-child { margin-bottom: 0; }
+  .md h1, .md h2, .md h3, .md h4 { margin: 12px 0 6px; font-weight: 600; line-height: 1.3; }
+  .md h1 { font-size: 18px; }
+  .md h2 { font-size: 16px; }
+  .md h3 { font-size: 14px; }
+  .md h4 { font-size: 13px; color: var(--muted); }
+  .md ul, .md ol { margin: 6px 0; padding-left: 22px; }
+  .md li { margin: 2px 0; }
+  .md blockquote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--border); color: var(--muted); }
+  .md hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+  .md strong { font-weight: 600; }
+  .md em { font-style: italic; }
+  .md a { color: var(--accent); }
+  /* Inline code + code blocks (also used for non-markdown JSON display) */
+  .md code, .code-inline { background: rgba(110,118,129,0.25); padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, monospace; font-size: 12px; }
+  .md pre { margin: 6px 0; padding: 10px 12px; background: #0b0e13; border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5; }
+  .md pre code { background: transparent; padding: 0; font-size: inherit; }
+  pre.codeblock { margin: 0; padding: 10px 12px; background: #0b0e13; border: 1px solid var(--border); border-radius: 6px; overflow: auto; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5; white-space: pre; max-height: 480px; }
+  .view-btn { background: transparent; color: var(--muted); border: 1px solid var(--border); padding: 2px 8px; border-radius: 4px; font-size: 11px; font-family: ui-monospace, monospace; cursor: pointer; margin-left: auto; }
+  .view-btn:hover { background: var(--border); color: var(--text); }
+  /* Diff sections */
+  .diffsec { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; }
+  .diffsec-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; user-select: none; border-radius: 6px; }
+  .diffsec-head:hover { background: rgba(110,118,129,0.08); }
+  .diffsec-head .caret { display: inline-block; width: 12px; color: var(--muted); transition: transform 0.15s ease; font-size: 10px; flex-shrink: 0; }
+  .diffsec.collapsed .caret { transform: rotate(-90deg); }
+  .diffsec-title { font-weight: 600; }
+  .diffsec-stats { color: var(--muted); font-size: 12px; margin-left: auto; }
+  .diffsec.collapsed .diffsec-body { display: none; }
+  .diffsec-body { padding: 0 12px 12px; }
+  .tool-card { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; }
+  .tool-card.add { border-left: 3px solid var(--add); }
+  .tool-card.remove { border-left: 3px solid var(--remove); }
+  .tool-card.modify { border-left: 3px solid var(--warn); }
+  .tool-card .name { font-family: ui-monospace, monospace; font-weight: 600; }
+  .tool-card .badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; margin-left: 6px; }
+  .tool-card.add .badge { background: rgba(46,160,67,0.2); color: var(--add); }
+  .tool-card.remove .badge { background: rgba(248,81,73,0.2); color: var(--remove); }
+  .tool-card.modify .badge { background: rgba(210,153,34,0.2); color: var(--warn); }
+  .tool-card .field { margin: 6px 0; }
+  .tool-card .field-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px; }
+  .tool-card .before { color: var(--remove); }
+  .tool-card .after { color: var(--add); }
+  .tool-card .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tool-card .pair > div { min-width: 0; } /* prevent long content from forcing columns wider than 1fr */
+  @media (max-width: 900px) { .tool-card .pair { grid-template-columns: 1fr; } }
+  pre.codeblock { word-break: break-all; overflow-wrap: anywhere; }
+.diff-editor-container { width: 100%; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: #0d1117; }
+  /* Plain-text fallback when Monaco can't load */
+  .plain-diff { display: grid; grid-template-columns: 1fr 1fr; height: 100%; }
+  .plain-diff-side { display: flex; flex-direction: column; min-width: 0; }
+  .plain-diff-side:last-child { border-left: 1px solid var(--border); }
+  .plain-diff-label { padding: 6px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--border); }
+  .plain-diff-label.before { background: rgba(248,81,73,0.12); color: var(--remove); }
+  .plain-diff-label.after { background: rgba(46,160,67,0.12); color: var(--add); }
+  .plain-diff-side pre { flex: 1; margin: 0; padding: 10px; overflow: auto; background: var(--panel); border-radius: 0; border: none; font-size: 12px; line-height: 1.5; }
+  /* Collapsible sections */
+  /* Stacked BEFORE/AFTER for prompt-style sections */
+  .diff-stack { display: flex; flex-direction: column; gap: 12px; }
+  .diff-block { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .diff-block-label { padding: 6px 12px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .diff-block.before .diff-block-label { background: rgba(248,81,73,0.15); color: var(--remove); }
+  .diff-block.after .diff-block-label { background: rgba(46,160,67,0.15); color: var(--add); }
+  .diff-block-content { padding: 10px 14px; font-size: 13px; line-height: 1.55; word-break: break-word; }
+  .diff-block-content.raw { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; color: var(--text); }
+  .diff-view-bar { display: flex; gap: 4px; margin-bottom: 8px; }
+  .diff-view-bar button { background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); padding: 4px 12px; font-size: 11px; border-radius: 4px; cursor: pointer; }
+  .diff-view-bar button.active { background: var(--accent); color: #0b0e13; border-color: var(--accent); }
+    border-radius: 6px;
+  }
+  .tool-def .head { margin-bottom: 0; padding-bottom: 8px; }
+  .seg-head:hover, .tool-def-head:hover, .raw-head:hover { background: rgba(110,118,129,0.08); }
+  .caret { display: inline-block; width: 12px; color: var(--muted); transition: transform 0.15s ease; font-size: 10px; flex-shrink: 0; }
+  .collapsed .caret { transform: rotate(-90deg); }
+  .seg-body, .tool-def-body, .raw-body { overflow: hidden; transition: max-height 0.2s ease, opacity 0.15s ease; max-height: 4000px; opacity: 1; }
+  .collapsed .seg-body, .collapsed .tool-def-body, .collapsed .raw-body { max-height: 0; opacity: 0; pointer-events: none; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <h1>debug-provider</h1>
+  <span class="count" id="totalCount">0 requests</span>
+  <div class="spacer"></div>
+  <button id="refreshBtn">Refresh</button>
+  <button id="clearBtn">Clear all</button>
+</div>
+<main>
+  <div class="tabs">
+    <div class="tab active" data-tab="list">Requests</div>
+    <div class="tab" data-tab="diff">Diff</div>
+  </div>
+  <div class="tab-body" id="tab-list">
+    <div class="layout">
+      <div class="panel">
+        <h2>Captured requests</h2>
+        <div class="list" id="list"><div class="empty">No requests yet. Send one to <code>/v1/chat/completions</code> or <code>/v1/responses</code>.</div></div>
+      </div>
+      <div class="panel">
+        <h2>Detail</h2>
+        <div class="detail" id="detail"><div class="empty">Select a request to inspect.</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="tab-body hidden" id="tab-diff">
+    <div class="diff-controls">
+      <select id="diffA"><option value="">— pick A —</option></select>
+      <span style="color: var(--muted);">vs</span>
+      <select id="diffB"><option value="">— pick B —</option></select>
+      <button id="diffBtn" disabled>Compare</button>
+    </div>
+    <div id="diffResult" style="margin-top: 16px;"></div>
+  </div>
+</main>
+
+<script>
+// debug-provider UI — single-file script.
+// Two tabs: Requests (list + detail) and Diff (compare two captured requests).
+// Markdown prose via marked. Code diffs via Monaco DiffEditor with a plain-
+// text fallback if Monaco fails to load.
+
+const ROLE_COLORS = {
+  system: '#d29922',
+  developer: '#8b949e',
+  user: '#58a6ff',
+  assistant: '#2ea043',
+  tool: '#f85149',
+  tools: '#a371f7',
+};
+
+const state = {
+  selected: null,
+  listFingerprint: null,
+  detailRenderedId: null,
+  collapsed: loadStored('dp-collapsed'),
+  viewModes: loadStored('dp-viewmodes'),
+};
+
+function loadStored(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStored(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+function isCollapsed(key, chars = 0) {
+  const thr = chars > 800 ? 1 : 0;
+  return state.collapsed[key] === true || (state.collapsed[key] === undefined && thr);
+}
+
+function toggleCollapse(key, rootEl) {
+  state.collapsed[key] = !isCollapsed(key);
+  saveStored('dp-collapsed', state.collapsed);
+  if (rootEl) rootEl.classList.toggle('collapsed');
+}
+
+function viewMode(key) {
+  return state.viewModes[key] || 'rendered';
+}
+
+function toggleView(key, rootEl) {
+  const newMode = state.viewModes[key] === 'raw' ? 'rendered' : 'raw';
+  state.viewModes[key] = newMode;
+  saveStored('dp-viewmodes', state.viewModes);
+  rerenderBlock(key, rootEl);
+}
+
+// Re-render one collapsible block (used by the per-block md/raw toggle).
+function rerenderBlock(key, rootEl) {
+  const body = rootEl.querySelector('[data-body]');
+  if (!body) return;
+  const kind = body.dataset.bodyKind;
+  const payload = JSON.parse(body.dataset.payload);
+  body.innerHTML = renderBody(kind, payload, viewMode(key));
+  const btn = rootEl.querySelector('[data-view-btn]');
+  if (btn) btn.textContent = viewMode(key) === 'rendered' ? 'md' : 'raw';
+}
+
+async function fetchJSON(url, opts) {
+  const res = await fetch(url, opts);
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.json();
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function shortId(id) {
+  return id.slice(0, 8);
+}
+
+// ============================================================
+// List + Detail
+// ============================================================
+
+async function loadList({ force = false } = {}) {
+  const data = await fetchJSON('/debug/requests?limit=200');
+  document.getElementById('totalCount').textContent = `${data.total} request${data.total === 1 ? '' : 's'}`;
+
+  const fp = data.items.map(i => `${i.id}|${i.timestamp}|${i.total_messages}|${i.endpoint}|${i.model}|${i.stream}|${i.label || ''}`).join('\n');
+  if (!force && fp === state.listFingerprint) return;
+  state.listFingerprint = fp;
+
+  const listEl = document.getElementById('list');
+  const prevScroll = listEl.scrollTop;
+  const prevSelected = state.selected;
+
+  listEl.innerHTML = data.items.map(i => {
+    const sel = i.id === state.selected ? 'selected' : '';
+    const pills = [
+      `<span class="pill role-${i.endpoint.includes('responses') ? 'responses' : 'chat'}">${i.endpoint.replace('/v1/', '')}</span>`,
+      i.stream ? '<span class="pill stream">stream</span>' : '',
+      `<span class="pill">${i.total_messages} msg</span>`,
+    ].join('');
+    const labelHtml = i.label ? `<div class="label">${escapeHtml(i.label)}</div>` : '';
+    return `
+      <div class="list-item ${sel}" data-id="${i.id}">
+        <div class="meta"><span>${fmtTime(i.timestamp)} · ${shortId(i.id)}</span><span>${pills}</span></div>
+        <div class="endpoint">${escapeHtml(i.endpoint)} · ${escapeHtml(i.model)}</div>
+        ${labelHtml}
+      </div>`;
+  }).join('') || '<div class="empty">No requests yet.</div>';
+
+  listEl.scrollTop = prevScroll;
+  listEl.querySelectorAll('.list-item').forEach(el => {
+    el.onclick = () => {
+      state.selected = el.dataset.id;
+      listEl.querySelectorAll('.list-item').forEach(x => x.classList.remove('selected'));
+      el.classList.add('selected');
+      loadDetail();
+    };
+  });
+
+  // Refresh diff dropdowns too.
+  populateDiffSelects(data.items);
+  // If previously selected item vanished, clear detail.
+  if (prevSelected && !data.items.find(i => i.id === prevSelected)) {
+    state.selected = null;
+    state.detailRenderedId = null;
+    document.getElementById('detail').innerHTML = '<div class="empty">Select a request to inspect.</div>';
+  }
+}
+
+async function loadDetail({ force = false } = {}) {
+  if (!state.selected) return;
+  if (!force && state.detailRenderedId === state.selected) return;
+  state.detailRenderedId = state.selected;
+
+  const el = document.getElementById('detail');
+  el.innerHTML = '<div class="empty">Loading…</div>';
+
+  let detail, analysis;
+  try {
+    [detail, analysis] = await Promise.all([
+      fetchJSON(`/debug/requests/${state.selected}`),
+      fetchJSON(`/debug/requests/${state.selected}/analysis`),
+    ]);
+  } catch (err) {
+    el.innerHTML = `<div class="empty" style="color: var(--remove);">Failed to load: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+
+  renderDetail(el, detail, analysis);
+}
+
+function renderDetail(el, record, analysis) {
+  const roleBar = analysis.tokens.by_role.map(r =>
+    `<div style="background:${ROLE_COLORS[r.role] || '#888'};width:${Math.max(r.pct_of_total, 2)}%">${r.pct_of_total > 8 ? `${r.role} · ${r.tokens}` : ''}</div>`
+  ).join('');
+  const legend = analysis.tokens.by_role.map(r =>
+    `<div class="item"><span class="swatch" style="background:${ROLE_COLORS[r.role] || '#888'}"></span>${r.role} · ${r.count} msg · ${r.tokens} tok</div>`
+  ).join('');
+
+  const segmentsHtml = analysis.structure.segments.map(s => renderSegment(s)).join('');
+
+  const toolStats = analysis.structure.tools.stats;
+  const toolDefsHtml = (analysis.structure.tools.definitions.length > 0)
+    ? `
+        <h3 style="margin: 18px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;">Tool definitions (${toolStats.definitions_count})</h3>
+        ${analysis.structure.tools.definitions.map((d, i) => {
+          const key = `tooldef-${i}`;
+          const collapsed = isCollapsed(key, d.total_tokens * 4) ? 'collapsed' : '';
+          const vm = viewMode(key);
+          const payload = { name: d.name, description: d.description || '', parameters: d.parameters };
+          const viewBtn = `<button class="view-btn" data-view-btn onclick="event.stopPropagation(); toggleView('${key}', this.closest('[data-key]'))">${vm === 'rendered' ? 'md' : 'raw'}</button>`;
+          return `
+            <div class="tool-def ${collapsed}" data-key="${key}">
+              <div class="tool-def-head" onclick="toggleCollapse('${key}', this.parentElement)">
+                <span class="caret">▾</span>
+                <code class="code-inline">${escapeHtml(d.name)}</code>
+                <span class="stats" style="flex:1; text-align:right;">${d.total_tokens} tok · ${d.description_tokens} desc + ${d.parameters_tokens} params</span>
+                ${viewBtn}
+              </div>
+              <div class="tool-def-body" data-body data-body-kind="tooldef" data-payload='${escapeAttr(JSON.stringify(payload))}'>${renderBody('tooldef', payload, vm)}</div>
+            </div>`;
+        }).join('')}
+      `
+    : '';
+
+  const toolUsageHtml = (toolStats.definitions_count > 0 || toolStats.calls_count > 0 || toolStats.results_count > 0)
+    ? `
+        <div class="stats-grid" style="margin-top: 12px;">
+          <div class="stat"><div class="label">tool defs</div><div class="value">${toolStats.definitions_count}</div></div>
+          <div class="stat"><div class="label">tool calls</div><div class="value">${toolStats.calls_count}</div></div>
+          <div class="stat"><div class="label">tool results</div><div class="value">${toolStats.results_count}</div></div>
+          <div class="stat"><div class="label">tool tokens</div><div class="value">${toolStats.definition_total_tokens + toolStats.call_total_tokens + toolStats.result_total_tokens}</div></div>
+        </div>
+        ${toolStats.unique_tools_called.length > 0
+          ? `<div style="margin-top: 6px; font-size: 12px; color: var(--muted);">called: ${toolStats.unique_tools_called.map(escapeHtml).join(', ')}${toolStats.unlinked_results > 0 ? ` · <span style="color: var(--remove);">${toolStats.unlinked_results} unlinked result(s)</span>` : ''}</div>`
+          : ''}
+      `
+    : '';
+
+  el.innerHTML = `
+    <div class="detail-actions" id="detailActions">
+      <input id="labelInput" type="text" placeholder="Add label… (Enter to save, Esc to cancel)" value="${escapeHtml(record.label || '')}" maxlength="200" />
+      <button class="primary" id="saveLabelBtn">Save</button>
+      <button class="danger" id="deleteRecordBtn">Delete</button>
+      <span class="save-status" id="saveStatus"></span>
+    </div>
+    <div class="kv">
+      <div class="k">id</div><div class="v">${record.id}</div>
+      <div class="k">timestamp</div><div class="v">${record.timestamp}</div>
+      <div class="k">endpoint</div><div class="v">${record.endpoint}</div>
+      <div class="k">model</div><div class="v">${record.model}</div>
+      <div class="k">stream</div><div class="v">${record.stream}</div>
+    </div>
+    <div class="stats-grid">
+      <div class="stat"><div class="label">messages</div><div class="value">${analysis.structure.total_messages}</div></div>
+      <div class="stat"><div class="label">total tokens</div><div class="value">${analysis.tokens.total.tokens}</div></div>
+      <div class="stat"><div class="label">total chars</div><div class="value">${analysis.structure.total_chars}</div></div>
+      <div class="stat"><div class="label">encoding</div><div class="value" style="font-size:14px;">${analysis.tokens.encoding}</div></div>
+    </div>
+    ${toolUsageHtml}
+    <h3 style="margin: 18px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;">Token distribution</h3>
+    <div class="role-bar">${roleBar}</div>
+    <div class="role-legend">${legend}</div>
+    ${toolDefsHtml}
+    <h3 style="margin: 18px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;">Per-message breakdown</h3>
+    ${segmentsHtml}
+    <h3 style="margin: 18px 0 0; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;">
+      <span class="raw-head" onclick="toggleCollapse('rawbody', document.getElementById('rawbody'))" style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer;">
+        <span class="caret">▾</span> Raw request body
+      </span>
+      <button class="view-btn" data-view-btn onclick="event.stopPropagation(); toggleView('rawbody', document.getElementById('rawbody'))" style="margin-left: 8px;">${viewMode('rawbody') === 'rendered' ? 'md' : 'raw'}</button>
+    </h3>
+    <div id="rawbody" data-key="rawbody" class="${isCollapsed('rawbody', JSON.stringify(record.raw_body).length) ? 'collapsed' : ''}" style="margin-top: 8px;">
+      <div class="raw-body" data-body data-body-kind="rawbody" data-payload='${escapeAttr(JSON.stringify({ text: JSON.stringify(record.raw_body, null, 2) }))}'>${renderBody('rawbody', { text: JSON.stringify(record.raw_body, null, 2) }, viewMode('rawbody'))}</div>
+    </div>
+  `;
+
+  wireDetailActions(record);
+}
+
+function wireDetailActions(record) {
+  const labelInput = document.getElementById('labelInput');
+  const saveBtn = document.getElementById('saveLabelBtn');
+  const deleteBtn = document.getElementById('deleteRecordBtn');
+  const status = document.getElementById('saveStatus');
+  if (!labelInput || !saveBtn || !deleteBtn || !status) return;
+
+  const saveLabel = async () => {
+    const newLabel = labelInput.value.trim();
+    status.textContent = 'saving…';
+    try {
+      await fetchJSON(`/debug/requests/${record.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ label: newLabel || null }),
+      });
+      status.textContent = '✓ saved';
+      state.detailRenderedId = null;
+      await loadList({ force: true });
+      loadDetail({ force: true });
+      setTimeout(() => { status.textContent = ''; }, 1500);
+    } catch (err) {
+      status.textContent = '✗ failed';
+    }
+  };
+
+  saveBtn.onclick = saveLabel;
+  labelInput.onkeydown = (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); saveLabel(); }
+    if (ev.key === 'Escape') { ev.preventDefault(); labelInput.value = record.label || ''; labelInput.blur(); }
+  };
+
+  // Two-step inline confirm for delete (window.confirm was unreliable).
+  let confirming = false;
+  let confirmTimer = null;
+  deleteBtn.onclick = async () => {
+    if (!confirming) {
+      confirming = true;
+      const original = deleteBtn.textContent;
+      deleteBtn.textContent = 'Confirm?';
+      deleteBtn.style.background = 'var(--remove)';
+      deleteBtn.style.color = '#fff';
+      confirmTimer = setTimeout(() => {
+        confirming = false;
+        deleteBtn.textContent = original;
+        deleteBtn.style.background = '';
+        deleteBtn.style.color = '';
+      }, 2500);
+      return;
+    }
+    clearTimeout(confirmTimer);
+    try {
+      await fetchJSON(`/debug/requests/${record.id}`, { method: 'DELETE' });
+      state.selected = null;
+      state.detailRenderedId = null;
+      await loadList({ force: true });
+      document.getElementById('detail').innerHTML = '<div class="empty">Select a request to inspect.</div>';
+    } catch (err) {
+      status.textContent = '✗ delete failed';
+    }
+  };
+}
+
+function renderSegment(s) {
+  const role = s.role;
+  const color = ROLE_COLORS[role] || '#888';
+  const key = `seg-${s.index}`;
+  const collapsed = isCollapsed(key, s.chars) ? 'collapsed' : '';
+  const vm = viewMode(key);
+  const head = `
+    <div class="seg-head" onclick="toggleCollapse('${key}', this.parentElement)" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer;">
+      <span><span class="caret">▾</span> <span class="pill role-${role}">${role}</span></span>
+      <span class="stats">${s.tokens} tok · ${s.chars} chars</span>
+    </div>`;
+  const body = `<div class="seg-body" data-body data-body-kind="${s.content_kind}" data-payload='${escapeAttr(JSON.stringify(s))}'>${renderBody(s.content_kind, s, vm)}</div>`;
+  return `<div class="seg ${collapsed}" data-key="${key}">${head}${body}</div>`;
+}
+
+function renderBody(kind, payload, vm) {
+  if (kind === 'text') {
+    if (vm === 'raw') return `<pre class="codeblock">${escapeHtml(payload.text || '_(empty)_')}</pre>`;
+    return `<div class="md">${renderMarkdown(payload.text || '_(empty)_')}</div>`;
+  }
+  if (kind === 'tool_calls') {
+    const calls = payload;
+    return calls.map(tc => `
+      <div class="tool-call">
+        <div class="head">
+          <span class="name">${escapeHtml(tc.name)}(<span style="color: var(--muted);">…</span>)</span>
+          <span class="id">${escapeHtml(tc.id)}</span>
+        </div>
+        <pre class="codeblock">${escapeHtml(vm === 'raw' ? tc.arguments : tryPrettyJson(tc.arguments))}</pre>
+        <div class="stats" style="margin-top:4px;">${tc.args_tokens} tok</div>
+      </div>
+    `).join('');
+  }
+  if (kind === 'tool_result') {
+    const link = payload.tool_call_id
+      ? `<span class="tool-result-meta">→ <span class="id">${escapeHtml(payload.tool_call_id)}</span></span>`
+      : `<span class="tool-result-meta"><span class="unlinked">no tool_call_id</span></span>`;
+    return `${link}<pre class="codeblock">${escapeHtml(vm === 'raw' ? payload.text : tryPrettyJson(payload.text || '(empty)'))}</pre>`;
+  }
+  if (kind === 'tooldef') {
+    if (vm === 'raw') {
+      return `<pre class="codeblock">${escapeHtml(JSON.stringify(payload, null, 2))}</pre>`;
+    }
+    return `
+      <div class="md">${renderMarkdown(payload.description || '_(no description)_')}</div>
+      <pre class="codeblock">${escapeHtml(tryPrettyJson(payload.parameters))}</pre>`;
+  }
+  if (kind === 'rawbody') {
+    if (vm === 'rendered') return `<pre class="codeblock">${escapeHtml(payload.text || '')}</pre>`;
+    return `<pre class="codeblock">${escapeHtml(payload.text || '')}</pre>`;
+  }
+  return `<pre class="codeblock">${escapeHtml(JSON.stringify(payload, null, 2))}</pre>`;
+}
+
+// ============================================================
+// Markdown + JSON helpers
+// ============================================================
+
+function renderMarkdown(text) {
+  if (typeof window.marked === 'undefined') return escapeHtml(text);
+  try {
+    // breaks:true so single newlines in prompts render as <br>.
+    return window.marked.parse(text, { gfm: true, breaks: true });
+  } catch {
+    return escapeHtml(text);
+  }
+}
+
+function tryPrettyJson(s) {
+  if (typeof s !== 'string' || s.length === 0) return s;
+  const trimmed = s.trim();
+  if (!/^[\{\["]/.test(trimmed) && !/^[-0-9]/.test(trimmed)) return s;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return s;
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+function escapeAttr(s) {
+  return String(s).replace(/'/g, '&#39;').replace(/"/g, '&quot;');
+}
+
+// ============================================================
+// Tab switching + top-bar buttons
+// ============================================================
+
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.onclick = () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    const which = tab.dataset.tab;
+    document.getElementById('tab-list').classList.toggle('hidden', which !== 'list');
+    document.getElementById('tab-diff').classList.toggle('hidden', which !== 'diff');
+  };
+});
+
+document.getElementById('refreshBtn').onclick = () => loadList({ force: true }).then(() => loadDetail({ force: true }));
+document.getElementById('clearBtn').onclick = async () => {
+  if (!confirm('Clear all captured requests?')) return;
+  await fetchJSON('/debug/clear', { method: 'POST' });
+  state.selected = null;
+  state.detailRenderedId = null;
+  await loadList({ force: true });
+  document.getElementById('detail').innerHTML = '<div class="empty">Select a request to inspect.</div>';
+};
+
+// ============================================================
+// Diff tab
+// ============================================================
+
+function populateDiffSelects(items) {
+  const a = document.getElementById('diffA');
+  const b = document.getElementById('diffB');
+  const av = a.value, bv = b.value;
+  const opts = items.map(i => {
+    const label = i.label ? ` [${escapeHtml(i.label)}]` : '';
+    return `<option value="${i.id}">${fmtTime(i.timestamp)} — ${shortId(i.id)} — ${escapeHtml(i.endpoint)} · ${escapeHtml(i.model)}${label}</option>`;
+  }).join('');
+  a.innerHTML = `<option value="">— pick A —</option>${opts}`;
+  b.innerHTML = `<option value="">— pick B —</option>${opts}`;
+  if (items.find(i => i.id === av)) a.value = av;
+  if (items.find(i => i.id === bv)) b.value = bv;
+  syncDiffButton();
+}
+
+function syncDiffButton() {
+  const a = document.getElementById('diffA').value;
+  const b = document.getElementById('diffB').value;
+  document.getElementById('diffBtn').disabled = !(a && b && a !== b);
+}
+['diffA', 'diffB'].forEach(id => document.getElementById(id).addEventListener('change', syncDiffButton));
+
+// Cache the last diff result so the system-prompt md/raw toggle can re-render
+// without round-tripping to the server.
+let lastDiffResult = null;
+
+// ============================================================
+// Monaco DiffEditor helpers
+// ============================================================
+
+let _diffEditors = [];
+
+function disposeDiffEditors() {
+  for (const e of _diffEditors) {
+    try {
+      e.getOriginalEditor().getModel()?.dispose();
+      e.getModifiedEditor().getModel()?.dispose();
+      e.getOriginalEditor().dispose();
+      e.getModifiedEditor().dispose();
+      e.dispose();
+    } catch {}
+  }
+  _diffEditors = [];
+}
+
+function createDiffEditor(container, textA, textB, language) {
+  if (!window.monaco) {
+    renderPlainDiffFallback(container, textA, textB);
+    return null;
+  }
+  // Clear the loading placeholder before Monaco takes over the container.
+  container.innerHTML = '';
+  const lineCount = Math.max((textA || '').split('\n').length, (textB || '').split('\n').length);
+  container.style.height = `${Math.min(Math.max(lineCount * 18 + 40, 100), 600)}px`;
+  const editor = monaco.editor.createDiffEditor(container, {
+    readOnly: true,
+    originalEditable: false,
+    renderSideBySide: true,
+    automaticLayout: true,
+    theme: 'debug-dark',
+    minimap: { enabled: false },
+    scrollBeyondLastLine: false,
+    fontSize: 12,
+    lineNumbersMinChars: 3,
+    renderOverviewRuler: false,
+    scrollbar: { vertical: 'auto', horizontal: 'auto', verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
+    padding: { top: 6, bottom: 6 },
+  });
+  editor.setModel({
+    original: monaco.editor.createModel(textA || '', language),
+    modified: monaco.editor.createModel(textB || '', language),
+  });
+  _diffEditors.push(editor);
+  return editor;
+}
+
+function renderPlainDiffFallback(container, textA, textB) {
+  const lineCount = Math.max((textA || '').split('\n').length, (textB || '').split('\n').length);
+  container.style.height = `${Math.min(Math.max(lineCount * 18 + 40, 100), 600)}px`;
+  container.innerHTML = `
+    <div class="plain-diff">
+      <div class="plain-diff-side">
+        <div class="plain-diff-label before">Before</div>
+        <pre class="codeblock">${escapeHtml(textA || '')}</pre>
+      </div>
+      <div class="plain-diff-side">
+        <div class="plain-diff-label after">After</div>
+        <pre class="codeblock">${escapeHtml(textB || '')}</pre>
+      </div>
+    </div>`;
+}
+
+// ============================================================
+// Diff rendering
+// ============================================================
+
+function sectionCard(id, title, stats, hasChanges, bodyHtml) {
+  const key = `diffsec-${id}`;
+  const collapsed = !hasChanges || isCollapsed(key, 0) ? 'collapsed' : '';
+  const statsText = hasChanges
+    ? `<span style="color: var(--add);">+${stats.lines_added}</span> <span style="color: var(--remove);">-${stats.lines_removed}</span>`
+    : `<span style="color: var(--muted);">no changes</span>`;
+  return `
+    <div class="diffsec ${collapsed}" data-key="${key}">
+      <div class="diffsec-head" onclick="toggleCollapse('${key}', this.parentElement)">
+        <span class="caret">▾</span>
+        <span class="diffsec-title">${title}</span>
+        <span class="diffsec-stats">${statsText}</span>
+      </div>
+      <div class="diffsec-body">
+        ${hasChanges ? bodyHtml : '<div class="empty">No differences</div>'}
+      </div>
+    </div>`;
+}
+
+function editorBody(id) {
+  return `<div id="diff-editor-${id}" class="diff-editor-container"><div class="loading-overlay"><div class="spinner"></div><span>Loading editor…</span></div></div>`;
+}
+
+// Render a single tool card.
+// kind: 'add' | 'remove' | 'modify'
+function renderToolCard(kind, t, before, after) {
+  const badgeText = kind === 'add' ? 'added' : kind === 'remove' ? 'removed' : 'modified';
+  // Description is prose — always md-rendered. Modified tools show side-by-side before/after.
+  let descHtml;
+  if (kind === 'modify') {
+    if (before.description === after.description) {
+      descHtml = `<div class="field"><div class="field-label">Description</div><div class="md">${renderMarkdown(before.description || '_(empty)_')}</div></div>`;
+    } else {
+      descHtml = `
+        <div class="field">
+          <div class="field-label">Description</div>
+          <div class="pair">
+            <div><div style="font-size: 10px; color: var(--remove); margin-bottom: 2px;">BEFORE</div><div class="md">${renderMarkdown(before.description || '_(empty)_')}</div></div>
+            <div><div style="font-size: 10px; color: var(--add); margin-bottom: 2px;">AFTER</div><div class="md">${renderMarkdown(after.description || '_(empty)_')}</div></div>
+          </div>
+        </div>`;
+    }
+  } else {
+    const desc = kind === 'add' ? (after?.description) : (before?.description);
+    descHtml = `<div class="field"><div class="field-label">Description</div><div class="md">${renderMarkdown(desc || '_(empty)_')}</div></div>`;
+  }
+  // Parameters is code — modified tools get a Monaco container; add/remove get a plain codeblock.
+  let paramsHtml;
+  if (kind === 'modify') {
+    const same = (before.parameters || '') === (after.parameters || '');
+    if (same) {
+      paramsHtml = `<div class="field"><div class="field-label">Parameters (unchanged)</div><pre class="codeblock">${escapeHtml(tryPrettyJson(before.parameters))}</pre></div>`;
+    } else {
+      // Container is filled by mountDiffEditors() after the DOM is attached.
+      paramsHtml = `<div class="field"><div class="field-label">Parameters</div><div id="tool-params-${escapeAttr(t.name)}" class="diff-editor-container"><div class="loading-overlay"><div class="spinner"></div><span>Loading editor…</span></div></div></div>`;
+    }
+  } else {
+    const params = kind === 'add' ? t.parameters : t.parameters;
+    paramsHtml = `<div class="field"><div class="field-label">Parameters</div><pre class="codeblock">${escapeHtml(tryPrettyJson(params))}</pre></div>`;
+  }
+  return `
+    <div class="tool-card ${kind}">
+      <div><span class="name">${escapeHtml(t.name)}</span><span class="badge">${badgeText}</span></div>
+      ${descHtml}
+      ${paramsHtml}
+    </div>`;
+}
+
+function renderToolCards(toolDiff) {
+  const td = toolDiff || { added: [], removed: [], modified: [], unchanged_count: 0 };
+  const cards = [
+    ...td.added.map(t => renderToolCard('add', t, null, t)),
+    ...td.removed.map(t => renderToolCard('remove', t, t, null)),
+    ...td.modified.map(m => renderToolCard('modify', m,
+      { description: m.description_before, parameters: m.parameters_before },
+      { description: m.description_after, parameters: m.parameters_after })),
+  ].join('');
+  const summary = td.unchanged_count > 0
+    ? `<div style="font-size: 12px; color: var(--muted); margin-top: 6px;">${td.unchanged_count} tool${td.unchanged_count === 1 ? '' : 's'} unchanged</div>`
+    : '';
+  return cards + summary;
+}
+
+// System prompt is prose — stacked BEFORE/AFTER, md or raw.
+function renderSystemBody(byLabel) {
+  const sysView = state.viewModes['diff-prompt'] || 'rendered';
+  const renderContent = (text) => sysView === 'rendered'
+    ? `<div class="md">${renderMarkdown(text || '')}</div>`
+    : `<pre class="diff-block-content raw">${escapeHtml(text || '')}</pre>`;
+  return `
+    <div class="diff-view-bar">
+      <button class="${sysView === 'rendered' ? 'active' : ''}" onclick="setDiffPromptView('rendered')">md</button>
+      <button class="${sysView === 'raw' ? 'active' : ''}" onclick="setDiffPromptView('raw')">raw</button>
+    </div>
+    <div class="diff-stack">
+      <div class="diff-block before">
+        <div class="diff-block-label">Before</div>
+        <div class="diff-block-content">${renderContent(byLabel.system?.text_a)}</div>
+      </div>
+      <div class="diff-block after">
+        <div class="diff-block-label">After</div>
+        <div class="diff-block-content">${renderContent(byLabel.system?.text_b)}</div>
+      </div>
+    </div>`;
+}
+
+function renderDiffInto(result) {
+  disposeDiffEditors();
+
+  const sections = result.sections || [];
+  const byLabel = Object.fromEntries(sections.map(s => [s.label, s]));
+  const has = (s) => (byLabel[s]?.stats.lines_added || 0) + (byLabel[s]?.stats.lines_removed || 0) > 0;
+  const stats = (s) => byLabel[s]?.stats || { lines_added: 0, lines_removed: 0, words_added: 0, words_removed: 0 };
+
+  const td = result.tool_diff || { added: [], removed: [], modified: [], unchanged_count: 0 };
+  const toolsHasChanges = td.added.length + td.removed.length + td.modified.length > 0;
+
+  const systemSection = sectionCard('system', 'System prompt', stats('system'), has('system'), renderSystemBody(byLabel));
+  const toolsSection = sectionCard('tools', 'Tool definitions', stats('tools'), toolsHasChanges, renderToolCards(td));
+  const callsSection = sectionCard('calls', 'Tool calls', stats('calls'), has('calls'), editorBody('calls'));
+  const resultsSection = sectionCard('results', 'Tool results', stats('results'), has('results'), editorBody('results'));
+
+  const segRows = result.segments.map(s => `
+    <tr><td>${s.role}</td><td>${s.removed}</td><td>${s.added}</td></tr>
+  `).join('');
+
+  document.getElementById('diffResult').innerHTML = `
+    <div class="stats-grid">
+      <div class="stat"><div class="label">lines added</div><div class="value" style="color: var(--add);">${result.stats.lines_added}</div></div>
+      <div class="stat"><div class="label">lines removed</div><div class="value" style="color: var(--remove);">${result.stats.lines_removed}</div></div>
+      <div class="stat"><div class="label">words added</div><div class="value" style="color: var(--add);">${result.stats.words_added}</div></div>
+      <div class="stat"><div class="label">words removed</div><div class="value" style="color: var(--remove);">${result.stats.words_removed}</div></div>
+    </div>
+    <h3 style="margin: 16px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase;">Sections</h3>
+    ${systemSection}
+    ${toolsSection}
+    ${callsSection}
+    ${resultsSection}
+    <h3 style="margin: 16px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase;">Role count delta</h3>
+    <table style="width:100%; border-collapse: collapse;">
+      <thead><tr style="text-align:left; color: var(--muted); font-size: 12px;">
+        <th style="padding: 6px;">role</th><th style="padding: 6px;">removed</th><th style="padding: 6px;">added</th>
+      </tr></thead>
+      <tbody>${segRows}</tbody>
+    </table>
+  `;
+
+  // Mount Monaco editors after the DOM is attached. Falls back to plain
+  // side-by-side <pre> on any error (CDN timeout, CSP block, etc).
+  window.__monacoReady.then(() => {
+    const langMap = { calls: 'json', results: 'plaintext' };
+    for (const label of ['calls', 'results']) {
+      if (!has(label)) continue;
+      const container = document.getElementById(`diff-editor-${label}`);
+      if (!container) continue;
+      const sec = byLabel[label];
+      try {
+        createDiffEditor(container, sec.text_a, sec.text_b, langMap[label]);
+      } catch (e) {
+        renderPlainDiffFallback(container, sec.text_a, sec.text_b);
+      }
+    }
+    for (const m of (td.modified || [])) {
+      const container = document.getElementById(`tool-params-${m.name.replace(/"/g, '&quot;')}`);
+      if (!container) continue;
+      try {
+        createDiffEditor(
+          container,
+          typeof m.parameters_before === 'string' ? m.parameters_before : JSON.stringify(m.parameters_before ?? {}, null, 2),
+          typeof m.parameters_after === 'string' ? m.parameters_after : JSON.stringify(m.parameters_after ?? {}, null, 2),
+          'json'
+        );
+      } catch (e) {
+        renderPlainDiffFallback(container,
+          typeof m.parameters_before === 'string' ? m.parameters_before : JSON.stringify(m.parameters_before ?? {}, null, 2),
+          typeof m.parameters_after === 'string' ? m.parameters_after : JSON.stringify(m.parameters_after ?? {}, null, 2));
+      }
+    }
+  }).catch((err) => {
+    console.warn('Monaco unavailable, using plain diff fallback:', err);
+    for (const label of ['calls', 'results']) {
+      if (!has(label)) continue;
+      const container = document.getElementById(`diff-editor-${label}`);
+      const sec = byLabel[label];
+      if (container) renderPlainDiffFallback(container, sec.text_a, sec.text_b);
+    }
+    for (const m of (td.modified || [])) {
+      const container = document.getElementById(`tool-params-${m.name.replace(/"/g, '&quot;')}`);
+      if (container) renderPlainDiffFallback(container,
+        typeof m.parameters_before === 'string' ? m.parameters_before : JSON.stringify(m.parameters_before ?? {}, null, 2),
+        typeof m.parameters_after === 'string' ? m.parameters_after : JSON.stringify(m.parameters_after ?? {}, null, 2));
+    }
+  });
+}
+
+function setDiffPromptView(mode) {
+  state.viewModes['diff-prompt'] = mode;
+  saveStored('dp-viewmodes', state.viewModes);
+  if (lastDiffResult) renderDiffInto(lastDiffResult);
+}
+
+document.getElementById('diffBtn').onclick = async () => {
+  const a = document.getElementById('diffA').value;
+  const b = document.getElementById('diffB').value;
+  if (!a || !b || a === b) return;
+
+  const resultEl = document.getElementById('diffResult');
+  const btn = document.getElementById('diffBtn');
+  btn.disabled = true;
+  resultEl.innerHTML = `
+    <div class="loading-overlay">
+      <div class="spinner"></div>
+      <span>Computing diff…</span>
+    </div>`;
+
+  let result;
+  try {
+    result = await fetchJSON(`/debug/diff?a=${a}&b=${b}`);
+  } catch (err) {
+    btn.disabled = false;
+    resultEl.innerHTML = `<div class="empty" style="color: var(--remove);">Diff failed: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  btn.disabled = false;
+  lastDiffResult = result;
+  renderDiffInto(result);
+};
+
+// ============================================================
+// Init
+// ============================================================
+
+loadList();
+setInterval(() => loadList(), 5000);
+</script>
+</body>
+</html>

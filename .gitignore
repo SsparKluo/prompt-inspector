@@ -1,0 +1,8 @@
+node_modules/
+data/requests.jsonl
+data/requests-*.jsonl
+*.log
+.DS_Store
+.env
+.env.local
+.cortexkit/

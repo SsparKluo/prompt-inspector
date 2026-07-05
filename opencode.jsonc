@@ -1,0 +1,28 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Registers the local debug-provider mock server as a custom OpenAI-compatible
+  // provider. Pick a model like `debug/gpt-4o` in opencode to route every request
+  // through http://localhost:8787/v1 and inspect the resulting prompts at
+  // http://localhost:8787/.
+  //
+  // Make sure the mock server is running first:
+  //   npm start                 # in another terminal
+  //   PORT=9000 npm start       # custom port — update baseURL below to match
+  "provider": {
+    "debug": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Debug Provider",
+      "options": {
+        "baseURL": "http://localhost:8787/v1",
+        "apiKey": "not-used"
+      },
+      "models": {
+        "gpt-4o":      { "name": "GPT-4o (debug)" },
+        "gpt-4o-mini": { "name": "GPT-4o mini (debug)" },
+        "o3-mini":     { "name": "o3-mini (debug)" },
+        "o1":          { "name": "o1 (debug)" },
+        "mock":        { "name": "mock (debug)" }
+      }
+    }
+  }
+}
