@@ -1,0 +1,21 @@
+services:
+  debug-test:
+    build: .
+    container_name: debug-test
+    ports:
+      - "8787:8787"
+    volumes:
+      # Mount the project so code changes are reflected in the container
+      - .:/app
+      # Keep container-installed node_modules so native deps match the image
+      - /app/node_modules
+    stdin_open: true
+    tty: true
+    environment:
+      # Force Claude Code to use the local debug server instead of Anthropic's API.
+      # Note: Anthropic's SDK appends /v1 itself, so the base URL should not include /v1.
+      ANTHROPIC_BASE_URL: "http://localhost:8787"
+      ANTHROPIC_AUTH_TOKEN: "not-used"
+      # Codex reads its base URL from ~/.codex/config.toml (copied from .codex/config.toml
+      # by entrypoint.sh). OPENAI_API_KEY is still required so Codex can authenticate.
+      OPENAI_API_KEY: "not-used"

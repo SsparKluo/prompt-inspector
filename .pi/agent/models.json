@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "debug": {
+      "baseUrl": "http://localhost:8787/v1",
+      "api": "openai-completions",
+      "apiKey": "not-used",
+      "models": [
+        { "id": "gpt-4o", "name": "GPT-4o (debug)" },
+        { "id": "gpt-4o-mini", "name": "GPT-4o mini (debug)" },
+        { "id": "o3-mini", "name": "o3-mini (debug)" },
+        { "id": "o1", "name": "o1 (debug)" },
+        { "id": "mock", "name": "mock (debug)" }
+      ]
+    }
+  }
+}
