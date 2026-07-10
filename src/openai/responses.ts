@@ -28,7 +28,7 @@ function extractText(content: unknown): string {
     .join("");
 }
 
-function normalizeInput(
+export function normalizeInput(
   input: string | ResponseInputItem[],
   instructions?: string | ResponseInputItem[],
 ): ChatMessage[] {
@@ -99,7 +99,7 @@ function summarizeRoles(messages: ChatMessage[]): Record<string, number> {
   return out;
 }
 
-async function captureRequest(
+export async function captureRequest(
   endpoint: string,
   body: ResponsesRequest,
   messages: ChatMessage[],
@@ -148,6 +148,56 @@ function buildResponsesResponse(
   };
 }
 
+// Shared response events used by both HTTP/SSE and WebSocket transports.
+export type ResponseStreamEvent = Record<string, unknown>;
+
+export function buildResponseEvents(
+  model: string,
+  messages: ChatMessage[],
+  tools?: ResponsesRequest["tools"],
+): { id: string; messageId: string; reply: string; events: ResponseStreamEvent[] } {
+  const id = "resp_" + randomUUID().replace(/-/g, "");
+  const messageId = "msg_" + randomUUID().replace(/-/g, "");
+  const summary = buildMockSummary(model, messages, { tools });
+  const reply = buildMockReply(summary);
+
+  const events: ResponseStreamEvent[] = [
+    {
+      type: "response.created",
+      response: { id, object: "response", status: "in_progress" },
+    },
+    {
+      type: "response.output_item.done",
+      item: {
+        type: "message",
+        id: messageId,
+        status: "completed",
+        role: "assistant",
+        content: [{ type: "output_text", text: reply }],
+      },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id,
+        object: "response",
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            id: messageId,
+            status: "completed",
+            role: "assistant",
+            content: [{ type: "output_text", text: reply }],
+          },
+        ],
+      },
+    },
+  ];
+
+  return { id, messageId, reply, events };
+}
+
 export async function handleResponses(c: Context): Promise<Response> {
   let body: ResponsesRequest;
   try {
@@ -172,47 +222,20 @@ export async function handleResponses(c: Context): Promise<Response> {
   const messages = normalizeInput(body.input, body.instructions);
   await captureRequest("/v1/responses", body, messages);
 
-  const summary = buildMockSummary(body.model, messages, { tools: body.tools });
-  const reply = buildMockReply(summary);
-
   if (body.stream) {
-    const id = "resp_" + randomUUID().replace(/-/g, "");
+    const { events } = buildResponseEvents(body.model, messages, body.tools);
     return streamSSE(c, async (stream) => {
-      await stream.writeSSE({
-        event: "response.created",
-        data: JSON.stringify({ id, object: "response", status: "in_progress" }),
-      });
-      const chunkSize = Math.max(8, Math.ceil(reply.length / 12));
-      for (let i = 0; i < reply.length; i += chunkSize) {
-        const piece = reply.slice(i, i + chunkSize);
+      for (const event of events) {
         await stream.writeSSE({
-          event: "response.output_text.delta",
-          data: JSON.stringify({
-            id,
-            type: "response.output_text.delta",
-            delta: piece,
-          }),
+          event: event.type as string,
+          data: JSON.stringify(event),
         });
-        await stream.sleep(15);
       }
-      await stream.writeSSE({
-        event: "response.completed",
-        data: JSON.stringify({
-          id,
-          object: "response",
-          status: "completed",
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              content: [{ type: "output_text", text: reply }],
-            },
-          ],
-        }),
-      });
       await stream.writeSSE({ data: "[DONE]" });
     });
   }
 
+  const summary = buildMockSummary(body.model, messages, { tools: body.tools });
+  const reply = buildMockReply(summary);
   return c.json(buildResponsesResponse(body, reply));
 }
