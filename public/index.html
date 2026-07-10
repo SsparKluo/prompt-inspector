@@ -69,9 +69,28 @@
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .panel h2 { margin: 0; padding: 12px 16px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--border); }
   .list { max-height: calc(100vh - 140px); overflow-y: auto; }
-  .list-item { padding: 10px 16px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .list-item { padding: 10px 16px; border-bottom: 1px solid var(--border); cursor: pointer; position: relative; }
   .list-item:hover { background: var(--panel-2); }
   .list-item.selected { background: rgba(88,166,255,0.12); border-left: 3px solid var(--accent); padding-left: 13px; }
+  /* Select mode: checkbox pinned to the left, content shifts right */
+  .list-item .check { position: absolute; left: 12px; top: 13px; width: 14px; height: 14px; margin: 0; cursor: pointer; display: none; accent-color: var(--accent); }
+  body.select-mode .list-item { padding-left: 36px; }
+  body.select-mode .list-item.selected { padding-left: 33px; }
+  body.select-mode .list-item .check { display: block; }
+  body.select-mode .list-item.checked { background: rgba(46,160,67,0.12); }
+  body.select-mode .list-item.selected.checked { background: rgba(88,166,255,0.18); border-left-color: var(--accent); }
+  /* Bulk action bar */
+  .bulk-bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--panel-2); border-bottom: 1px solid var(--border); font-size: 12px; }
+  .bulk-bar .count { color: var(--muted); }
+  .bulk-bar .spacer { flex: 1; }
+  .bulk-bar button { background: var(--panel); color: var(--text); border: 1px solid var(--border); padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; font-family: inherit; }
+  .bulk-bar button:hover:not(:disabled) { background: var(--border); }
+  .bulk-bar button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .bulk-bar button.danger { color: var(--remove); border-color: var(--remove); }
+  .bulk-bar button.danger:hover:not(:disabled) { background: rgba(248,81,73,0.15); }
+  .bulk-bar button.danger.armed { background: var(--remove); color: #fff; }
+  /* Topbar active state for Select toggle */
+  .topbar button.active { background: var(--accent); color: #0b0e13; border-color: var(--accent); }
   .list-item .meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .list-item .endpoint { color: var(--accent-2); font-family: ui-monospace, monospace; font-size: 12px; }
   .list-item .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--panel-2); border: 1px solid var(--border); margin-right: 4px; }
@@ -233,6 +252,7 @@
   <span class="count" id="totalCount">0 requests</span>
   <div class="spacer"></div>
   <button id="refreshBtn">Refresh</button>
+  <button id="selectBtn">Select</button>
   <button id="clearBtn">Clear all</button>
 </div>
 <main>
@@ -244,6 +264,12 @@
     <div class="layout">
       <div class="panel">
         <h2>Captured requests</h2>
+        <div class="bulk-bar hidden" id="bulkBar">
+          <button id="selectAllBtn">Select all</button>
+          <span class="count" id="checkedCount">0 selected</span>
+          <span class="spacer"></span>
+          <button class="danger" id="deleteCheckedBtn" disabled>Delete</button>
+        </div>
         <div class="list" id="list"><div class="empty">No requests yet. Send one to <code>/v1/chat/completions</code> or <code>/v1/responses</code>.</div></div>
       </div>
       <div class="panel">
@@ -284,6 +310,8 @@ const state = {
   detailRenderedId: null,
   collapsed: loadStored('dp-collapsed'),
   viewModes: loadStored('dp-viewmodes'),
+  selectMode: false,
+  checked: new Set(),
 };
 
 function loadStored(key) {
@@ -357,6 +385,12 @@ async function loadList({ force = false } = {}) {
   const data = await fetchJSON('/debug/requests?limit=200');
   document.getElementById('totalCount').textContent = `${data.total} request${data.total === 1 ? '' : 's'}`;
 
+  // Prune checked ids that no longer exist (e.g. deleted from another path).
+  const visibleIds = new Set(data.items.map(i => i.id));
+  for (const id of state.checked) {
+    if (!visibleIds.has(id)) state.checked.delete(id);
+  }
+
   const fp = data.items.map(i => `${i.id}|${i.timestamp}|${i.total_messages}|${i.endpoint}|${i.model}|${i.stream}|${i.label || ''}`).join('\n');
   if (!force && fp === state.listFingerprint) return;
   state.listFingerprint = fp;
@@ -366,15 +400,20 @@ async function loadList({ force = false } = {}) {
   const prevSelected = state.selected;
 
   listEl.innerHTML = data.items.map(i => {
-    const sel = i.id === state.selected ? 'selected' : '';
+    const classes = [];
+    if (i.id === state.selected) classes.push('selected');
+    if (state.checked.has(i.id)) classes.push('checked');
+    const cls = classes.length ? ` class="list-item ${classes.join(' ')}"` : ' class="list-item"';
     const pills = [
       `<span class="pill role-${i.endpoint.includes('responses') ? 'responses' : 'chat'}">${i.endpoint.replace('/v1/', '')}</span>`,
       i.stream ? '<span class="pill stream">stream</span>' : '',
       `<span class="pill">${i.total_messages} msg</span>`,
     ].join('');
     const labelHtml = i.label ? `<div class="label">${escapeHtml(i.label)}</div>` : '';
+    const checkedAttr = state.checked.has(i.id) ? ' checked' : '';
     return `
-      <div class="list-item ${sel}" data-id="${i.id}">
+      <div${cls} data-id="${i.id}">
+        <input type="checkbox" class="check"${checkedAttr} />
         <div class="meta"><span>${fmtTime(i.timestamp)} · ${shortId(i.id)}</span><span>${pills}</span></div>
         <div class="endpoint">${escapeHtml(i.endpoint)} · ${escapeHtml(i.model)}</div>
         ${labelHtml}
@@ -383,11 +422,21 @@ async function loadList({ force = false } = {}) {
 
   listEl.scrollTop = prevScroll;
   listEl.querySelectorAll('.list-item').forEach(el => {
+    const cb = el.querySelector('.check');
+    if (cb) {
+      cb.onclick = (e) => e.stopPropagation();
+      cb.onchange = () => toggleRowCheck(el.dataset.id, cb.checked);
+    }
     el.onclick = () => {
-      state.selected = el.dataset.id;
-      listEl.querySelectorAll('.list-item').forEach(x => x.classList.remove('selected'));
-      el.classList.add('selected');
-      loadDetail();
+      if (state.selectMode) {
+        const next = !el.classList.contains('checked');
+        toggleRowCheck(el.dataset.id, next);
+      } else {
+        state.selected = el.dataset.id;
+        listEl.querySelectorAll('.list-item').forEach(x => x.classList.remove('selected'));
+        el.classList.add('selected');
+        loadDetail();
+      }
     };
   });
 
@@ -399,6 +448,8 @@ async function loadList({ force = false } = {}) {
     state.detailRenderedId = null;
     document.getElementById('detail').innerHTML = '<div class="empty">Select a request to inspect.</div>';
   }
+  // Keep the bulk bar count in sync if select mode is active.
+  if (state.selectMode) renderBulkBar();
 }
 
 async function loadDetail({ force = false } = {}) {
@@ -441,13 +492,23 @@ function renderDetail(el, record, analysis) {
           const key = `tooldef-${i}`;
           const collapsed = isCollapsed(key, d.total_tokens * 4) ? 'collapsed' : '';
           const vm = viewMode(key);
-          const payload = { name: d.name, description: d.description || '', parameters: d.parameters };
+          const kindLabel = d.kind === 'namespace' ? 'ns' : d.kind === 'builtin' ? 'host' : 'fn';
+          const kindClass = d.kind === 'namespace' ? 'role-warn' : d.kind === 'builtin' ? 'role-assistant' : 'role-tools';
+          const nsPrefix = d.namespace ? `<span style="color: var(--muted);">${escapeHtml(d.namespace)}.</span>` : '';
+          const payload = {
+            kind: d.kind,
+            name: d.name,
+            namespace: d.namespace,
+            description: d.description || '',
+            parameters: d.parameters,
+          };
           const viewBtn = `<button class="view-btn" data-view-btn onclick="event.stopPropagation(); toggleView('${key}', this.closest('[data-key]'))">${vm === 'rendered' ? 'md' : 'raw'}</button>`;
           return `
             <div class="tool-def ${collapsed}" data-key="${key}">
               <div class="tool-def-head" onclick="toggleCollapse('${key}', this.parentElement)">
                 <span class="caret">▾</span>
-                <code class="code-inline">${escapeHtml(d.name)}</code>
+                <span class="pill ${kindClass}" style="margin-right: 6px;">${kindLabel}</span>
+                <code class="code-inline">${nsPrefix}${escapeHtml(d.name)}</code>
                 <span class="stats" style="flex:1; text-align:right;">${d.total_tokens} tok · ${d.description_tokens} desc + ${d.parameters_tokens} params</span>
                 ${viewBtn}
               </div>
@@ -575,6 +636,101 @@ function wireDetailActions(record) {
   };
 }
 
+// ============================================================
+// Select mode (bulk delete)
+// ============================================================
+
+function toggleSelectMode() {
+  state.selectMode = !state.selectMode;
+  document.body.classList.toggle('select-mode', state.selectMode);
+  const selectBtn = document.getElementById('selectBtn');
+  selectBtn.classList.toggle('active', state.selectMode);
+  selectBtn.textContent = state.selectMode ? 'Done' : 'Select';
+  document.getElementById('bulkBar').classList.toggle('hidden', !state.selectMode);
+  if (!state.selectMode) {
+    state.checked.clear();
+  }
+  loadList({ force: true });
+}
+
+function toggleRowCheck(id, checked) {
+  if (checked) state.checked.add(id); else state.checked.delete(id);
+  const row = document.querySelector(`.list-item[data-id="${CSS.escape(id)}"]`);
+  if (row) row.classList.toggle('checked', checked);
+  renderBulkBar();
+}
+
+function renderBulkBar() {
+  const n = state.checked.size;
+  document.getElementById('checkedCount').textContent = `${n} selected`;
+  const delBtn = document.getElementById('deleteCheckedBtn');
+  delBtn.disabled = n === 0;
+  delBtn.textContent = n > 0 ? `Delete (${n})` : 'Delete';
+  const allBtn = document.getElementById('selectAllBtn');
+  // Toggle label: if everything visible is already checked, show "Clear all"; else "Select all".
+  const visibleIds = Array.from(document.querySelectorAll('.list-item')).map(el => el.dataset.id);
+  const allChecked = visibleIds.length > 0 && visibleIds.every(id => state.checked.has(id));
+  allBtn.textContent = allChecked ? 'Clear all' : 'Select all';
+}
+
+function selectAllVisible() {
+  const visibleIds = Array.from(document.querySelectorAll('.list-item')).map(el => el.dataset.id);
+  const allChecked = visibleIds.length > 0 && visibleIds.every(id => state.checked.has(id));
+  if (allChecked) {
+    state.checked.clear();
+  } else {
+    for (const id of visibleIds) state.checked.add(id);
+  }
+  document.querySelectorAll('.list-item').forEach(el => {
+    const isChecked = state.checked.has(el.dataset.id);
+    el.classList.toggle('checked', isChecked);
+    const cb = el.querySelector('.check');
+    if (cb) cb.checked = isChecked;
+  });
+  renderBulkBar();
+}
+
+async function deleteSelected() {
+  const ids = Array.from(state.checked);
+  if (ids.length === 0) return;
+  const btn = document.getElementById('deleteCheckedBtn');
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = '1';
+    btn.textContent = `Confirm delete ${ids.length}?`;
+    btn.classList.add('armed');
+    if (btn._armTimer) clearTimeout(btn._armTimer);
+    btn._armTimer = setTimeout(() => {
+      delete btn.dataset.armed;
+      btn.classList.remove('armed');
+      renderBulkBar();
+    }, 2500);
+    return;
+  }
+  if (btn._armTimer) { clearTimeout(btn._armTimer); btn._armTimer = null; }
+  delete btn.dataset.armed;
+  btn.classList.remove('armed');
+  try {
+    await fetchJSON('/debug/requests/delete-batch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    // Success: only NOW drop local state, so a failure leaves selections intact.
+    // If the detail panel is showing one of the doomed records, clear it.
+    if (state.selected && ids.includes(state.selected)) {
+      state.selected = null;
+      state.detailRenderedId = null;
+      document.getElementById('detail').innerHTML = '<div class="empty">Select a request to inspect.</div>';
+    }
+    state.checked.clear();
+    renderBulkBar();
+    await loadList({ force: true });
+  } catch (err) {
+    renderBulkBar();
+    alert('Delete failed: ' + err.message);
+  }
+}
+
 function renderSegment(s) {
   const role = s.role;
   const color = ROLE_COLORS[role] || '#888';
@@ -596,7 +752,7 @@ function renderBody(kind, payload, vm) {
     return `<div class="md">${renderMarkdown(payload.text || '_(empty)_')}</div>`;
   }
   if (kind === 'tool_calls') {
-    const calls = payload;
+    const calls = payload.tool_calls || [];
     return calls.map(tc => `
       <div class="tool-call">
         <div class="head">
@@ -617,6 +773,23 @@ function renderBody(kind, payload, vm) {
   if (kind === 'tooldef') {
     if (vm === 'raw') {
       return `<pre class="codeblock">${escapeHtml(JSON.stringify(payload, null, 2))}</pre>`;
+    }
+    const toolKind = payload.kind || 'function';
+    const nsPrefix = payload.namespace ? `${escapeHtml(payload.namespace)}.` : '';
+    if (toolKind === 'namespace') {
+      let inner = '';
+      try {
+        const names = JSON.parse(payload.parameters || '[]');
+        if (Array.isArray(names) && names.length > 0) {
+          inner = `<ul style="margin: 6px 0; padding-left: 18px; color: var(--muted);">${names.map(n => `<li><code class="code-inline">${escapeHtml(n)}</code></li>`).join('')}</ul>`;
+        }
+      } catch {}
+      return `
+        <div class="md">${renderMarkdown(payload.description || '_(no description)_')}</div>
+        <div style="font-size: 12px; color: var(--muted); margin-top: 6px;">namespace contains ${inner ? '' : '0 '}tools:${inner}</div>`;
+    }
+    if (toolKind === 'builtin') {
+      return `<pre class="codeblock">${escapeHtml(tryPrettyJson(payload.parameters))}</pre>`;
     }
     return `
       <div class="md">${renderMarkdown(payload.description || '_(no description)_')}</div>
@@ -677,11 +850,16 @@ document.querySelectorAll('.tab').forEach(tab => {
 });
 
 document.getElementById('refreshBtn').onclick = () => loadList({ force: true }).then(() => loadDetail({ force: true }));
+document.getElementById('selectBtn').onclick = toggleSelectMode;
+document.getElementById('selectAllBtn').onclick = selectAllVisible;
+document.getElementById('deleteCheckedBtn').onclick = deleteSelected;
 document.getElementById('clearBtn').onclick = async () => {
   if (!confirm('Clear all captured requests?')) return;
   await fetchJSON('/debug/clear', { method: 'POST' });
   state.selected = null;
   state.detailRenderedId = null;
+  state.checked.clear();
+  if (state.selectMode) renderBulkBar();
   await loadList({ force: true });
   document.getElementById('detail').innerHTML = '<div class="empty">Select a request to inspect.</div>';
 };
