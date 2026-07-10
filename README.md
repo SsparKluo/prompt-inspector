@@ -48,10 +48,24 @@ npm run typecheck
 | POST   | `/v1/responses`         | Responses API; `input` may be string or item list  |
 | GET    | `/v1/models`            | Stub list so SDK probes do not error               |
 
+### Anthropic-compatible
+
+| Method | Path             | Notes                                              |
+| ------ | ---------------- | -------------------------------------------------- |
+| POST   | `/v1/messages`   | Messages API; streaming (SSE) and non-streaming    |
+| GET    | `/v1/models`     | Returns Anthropic-format models when the request   |
+|        |                  | includes an `anthropic-version` header             |
+
 All OpenAI endpoints validate the request body and return OpenAI-style error envelopes:
 
 ```json
 { "error": { "message": "missing required field: model", "type": "invalid_request_error" } }
+```
+
+Anthropic endpoints return Anthropic-style error envelopes:
+
+```json
+{ "type": "error", "error": { "type": "invalid_request_error", "message": "missing required field: model" } }
 ```
 
 ### Debug
@@ -106,7 +120,10 @@ overridden by editing `src/storage/jsonl.ts` (`DEFAULT_PATH`).
   per-message breakdown, token distribution bar, and full raw JSON.
 - **Diff** tab — pick two requests and view line + word level diff of their system
   prompts, plus a per-role delta table.
-- Auto-refreshes every 5 seconds. Use the **Clear all** button to wipe the store.
+- Auto-refreshes every 5 seconds. Use the **Clear all** button to wipe the store, or
+  click **Select** in the top bar to enter multi-select mode for bulk delete (rows
+  get checkboxes, a bottom action bar offers *Select all* / *Delete (N)* with the
+  same two-step inline confirm as the per-record Delete button).
 
 ## Pointing an agent at the server
 
@@ -141,6 +158,26 @@ resp = client.chat.completions.create(
 print(resp.choices[0].message.content)
 ```
 
+### Example with the Anthropic SDK
+
+```python
+from anthropic import Anthropic
+
+client = Anthropic(
+    base_url="http://localhost:8787",
+    api_key="not-used",          # mock does not validate the key
+)
+
+resp = client.messages.create(
+    model="claude-3-5-sonnet-20241022",
+    max_tokens=1024,
+    messages=[
+        {"role": "user", "content": "Explain connection pooling."},
+    ],
+)
+print(resp.content[0].text)
+```
+
 Then open `http://localhost:8787/` to see the captured request.
 
 ## opencode integration
@@ -168,6 +205,9 @@ src/
 │   ├── types.ts               Chat + Responses types
 │   ├── chat.ts                /v1/chat/completions handler
 │   └── responses.ts           /v1/responses handler
+├── anthropic/
+│   ├── types.ts               Messages API types
+│   └── messages.ts            /v1/messages handler
 ├── analysis/
 │   ├── tokens.ts              gpt-tokenizer wrappers
 │   ├── structure.ts           Per-message breakdown
@@ -184,12 +224,34 @@ data/
 └── requests.jsonl              Captured requests (gitignored)
 ```
 
+## Docker test environment
+
+A `Dockerfile` and `docker-compose.yml` are included for testing multiple agents against
+this server without installing them on the host.
+
+```bash
+# Build and start the container (server runs on port 8787)
+docker compose up -d
+
+# Open an interactive shell inside the container
+docker compose exec -it debug-test bash
+
+# Inside the container you can run any of the pre-installed agents:
+opencode              # uses /app/opencode.jsonc
+pi                    # uses ~/.pi/agent/models.json copied from .pi/agent/models.json
+claude                # uses /app/.claude/settings.json
+codex                 # uses ~/.codex/config.toml written by entrypoint.sh
+```
+
+The container mounts the project directory at `/app`, so code changes on the host are
+reflected immediately. Native `node_modules` come from the image, not the host mount.
+
 ## Limitations
 
 - The mock response is static — it does not actually answer the prompt. Anything that
   parses the response JSON shape will work; anything that needs a real answer will not.
 - Token counts use the BPE tables from `gpt-tokenizer`. They are accurate to within the
   usual few-percent variance you would see against tiktoken, but are not a guaranteed
-  match for OpenAI's server-side tokenizer.
+  match for OpenAI's or Anthropic's server-side tokenizer.
 - There is no auth. Bind only to localhost unless you are behind something that
   authenticates for you.
