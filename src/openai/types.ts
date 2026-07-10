@@ -27,10 +27,38 @@ export interface ToolFunctionDef {
   strict?: boolean;
 }
 
-export interface Tool {
+// Chat Completions API: { type: "function", function: { name, description, parameters } }
+export interface NestedFunctionTool {
   type: "function";
   function: ToolFunctionDef;
 }
+
+// Responses API / newer OpenAI format: { type: "function", name, description, parameters, strict }
+export interface FlatFunctionTool {
+  type: "function";
+  name: string;
+  description?: string;
+  parameters?: unknown;
+  input_schema?: unknown; // Anthropic compatibility
+  strict?: boolean;
+}
+
+// Responses API namespace: groups related function/custom tools.
+// Inner tools are flattened for analysis; the namespace itself is also displayed.
+export interface NamespaceTool {
+  type: "namespace";
+  name: string;
+  description?: string;
+  tools: Tool[];
+}
+
+// Hosted / built-in tools: web_search, file_search, code_interpreter, computer_use, etc.
+export interface BuiltinTool {
+  type: "web_search" | "web_search_preview" | "file_search" | "code_interpreter" | "computer_use_preview" | "mcp" | (string & {});
+  [key: string]: unknown;
+}
+
+export type Tool = NestedFunctionTool | FlatFunctionTool | NamespaceTool | BuiltinTool;
 
 export interface ChatMessage {
   role: Role;
@@ -62,8 +90,9 @@ export interface ChatCompletionChoice {
   index: number;
   message: {
     role: "assistant";
-    content: string;
+    content: string | null;
     refusal?: string | null;
+    tool_calls?: ToolCall[];
   };
   finish_reason: "stop" | "length" | "tool_calls" | "content_filter";
   logprobs?: null;
@@ -95,6 +124,12 @@ export interface ChatCompletionChunk {
     delta: {
       role?: "assistant";
       content?: string;
+      tool_calls?: Array<{
+        index: number;
+        id?: string;
+        type?: "function";
+        function: { name?: string; arguments?: string };
+      }>;
     };
     finish_reason: string | null;
   }>;

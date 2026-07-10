@@ -3,6 +3,12 @@
 // AND get useful info about what they sent.
 
 import type { ChatMessage, Role, Tool, ToolCall } from "../openai/types.js";
+import {
+  flattenAllTools,
+  flattenFunctionTools,
+  normalizeTools,
+  type NormalizedTool,
+} from "../openai/tools.js";
 import { countTokens } from "./tokens.js";
 
 function extractText(content: ChatMessage["content"]): string {
@@ -93,12 +99,24 @@ export function buildMockReply(summary: MockSummary): string {
     `system prompt tokens (o200k_base): ${summary.system_tokens}`,
   ];
 
-  if (summary.tool_definitions.length > 0) {
-    lines.push(
-      ``,
-      `--- tools (${summary.tool_definitions.length}) ---`,
-      ...summary.tool_definitions.map((t) => `  · ${t.function.name}`),
-    );
+  const normalizedTools = normalizeTools(summary.tool_definitions as unknown[]);
+  if (normalizedTools.length > 0) {
+    const functions = flattenFunctionTools(normalizedTools);
+    const all = flattenAllTools(normalizedTools);
+    lines.push(``, `--- tools (${all.length}) ---`);
+    for (const t of all) {
+      if (t.kind === "function") {
+        const nsPrefix = t.namespace ? `[${t.namespace}] ` : "";
+        lines.push(`  · ${nsPrefix}${t.function.name}`);
+      } else if (t.kind === "namespace") {
+        lines.push(`  · [namespace] ${t.name} (${t.tools.length} inner)`);
+      } else {
+        lines.push(`  · [builtin] ${t.type}`);
+      }
+    }
+    if (functions.length !== all.length) {
+      lines.push(`  (${functions.length} functions across ${all.length} tool entries)`);
+    }
   }
 
   if (summary.tool_calls.length > 0) {

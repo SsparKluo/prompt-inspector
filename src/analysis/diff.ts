@@ -5,6 +5,7 @@
 import type { Change } from "./diff-engine.js";
 import { lineDiff, wordStatsFromLineDiff } from "./diff-engine.js";
 import type { ChatMessage, Tool } from "../openai/types.js";
+import { flattenFunctionTools, normalizeTools } from "../openai/tools.js";
 import { extractText } from "./structure-adapter.js";
 
 export interface SegmentDiff {
@@ -91,52 +92,34 @@ function collectResultsText(messages: ChatMessage[]): string {
   return lines.join("\n");
 }
 
-function normalizeTool(raw: unknown): Tool | null {
-  if (raw == null || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  const fn = r.function as Record<string, unknown> | undefined;
-  if (!fn || typeof fn.name !== "string") return null;
-  return {
-    type: "function",
-    function: {
-      name: fn.name,
-      description: typeof fn.description === "string" ? fn.description : "",
-      parameters: fn.parameters ?? {},
-      strict: typeof fn.strict === "boolean" ? fn.strict : undefined,
-    },
-  };
-}
-
 function collectToolsText(tools: Tool[] | undefined): string {
   if (!tools || tools.length === 0) return "";
-  return tools
-    .map((raw) => {
-      const t = normalizeTool(raw);
-      if (!t) return "";
+  const normalized = normalizeTools(tools as unknown[]);
+  const functions = flattenFunctionTools(normalized);
+  if (functions.length === 0) return "";
+
+  return functions
+    .map((t) => {
       const fn = t.function;
       const paramsIndented = JSON.stringify(fn.parameters ?? {}, null, 2)
         .split("\n")
         .map((l, i) => (i === 0 ? l : "  " + l))
         .join("\n");
-      return `tool: ${fn.name}\n  description: ${fn.description || ""}\n  parameters: ${paramsIndented}`;
+      const nsPrefix = t.namespace ? `[${t.namespace}] ` : "";
+      return `tool: ${nsPrefix}${fn.name}\n  description: ${fn.description || ""}\n  parameters: ${paramsIndented}`;
     })
-    .filter(Boolean)
     .join("\n\n");
 }
 
 function toolEntries(tools: Tool[] | undefined): ToolEntry[] {
   if (!tools) return [];
-  return tools
-    .map((raw) => {
-      const t = normalizeTool(raw);
-      if (!t) return null;
-      return {
-        name: t.function.name,
-        description: t.function.description ?? "",
-        parameters: JSON.stringify(t.function.parameters ?? {}, null, 2),
-      };
-    })
-    .filter((x): x is ToolEntry => x !== null);
+  const normalized = normalizeTools(tools as unknown[]);
+  const functions = flattenFunctionTools(normalized);
+  return functions.map((t) => ({
+    name: t.namespace ? `${t.namespace}.${t.function.name}` : t.function.name,
+    description: t.function.description ?? "",
+    parameters: JSON.stringify(t.function.parameters ?? {}, null, 2),
+  }));
 }
 
 function diffTools(aTools: ToolEntry[], bTools: ToolEntry[]): ToolDiff {

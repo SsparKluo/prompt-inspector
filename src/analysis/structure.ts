@@ -6,6 +6,12 @@
 //   - a flattened "concatenated system prompt" preview
 
 import type { ChatMessage, Tool, ToolCall } from "../openai/types.js";
+import {
+  flattenAllTools,
+  flattenFunctionTools,
+  normalizeTools,
+  type NormalizedTool,
+} from "../openai/tools.js";
 import { countTokens, type TokenBreakdown, type SegmentTokenInfo } from "./tokens.js";
 
 export type ContentKind =
@@ -29,13 +35,17 @@ export interface MessageSegment extends SegmentTokenInfo {
   tool_call_id?: string;
 }
 
+export type ToolDefinitionKind = "function" | "namespace" | "builtin";
+
 export interface ToolDefinitionInfo {
+  kind: ToolDefinitionKind;
   name: string;
   description: string;
-  parameters: string; // JSON-stringified schema
+  parameters: string; // JSON-stringified schema or raw config
   description_tokens: number;
   parameters_tokens: number;
   total_tokens: number;
+  namespace?: string; // set for functions that live inside a namespace
 }
 
 export interface ToolCallInfo {
@@ -123,20 +133,8 @@ function previewOf(text: string, max = 160): string {
   return collapsed.slice(0, max) + "...";
 }
 
-function normalizeTool(raw: unknown): Tool | null {
-  if (raw == null || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  const fn = r.function as Record<string, unknown> | undefined;
-  if (!fn || typeof fn.name !== "string") return null;
-  return {
-    type: "function",
-    function: {
-      name: fn.name,
-      description: typeof fn.description === "string" ? fn.description : "",
-      parameters: fn.parameters ?? {},
-      strict: typeof fn.strict === "boolean" ? fn.strict : undefined,
-    },
-  };
+function definitionTokens(name: string, description: string, parametersJson: string): number {
+  return countTokens(description) + countTokens(parametersJson) + countTokens(name);
 }
 
 function analyzeToolDefinitions(tools: Tool[] | undefined): {
@@ -144,26 +142,64 @@ function analyzeToolDefinitions(tools: Tool[] | undefined): {
   totalTokens: number;
 } {
   if (!tools || tools.length === 0) return { info: [], totalTokens: 0 };
+  const normalized = normalizeTools(tools as unknown[]);
+  const all = flattenAllTools(normalized);
+
   const info: ToolDefinitionInfo[] = [];
   let total = 0;
-  for (const raw of tools) {
-    const tool = normalizeTool(raw);
-    if (!tool) continue;
-    const description = tool.function.description ?? "";
-    const parametersJson = JSON.stringify(tool.function.parameters ?? {});
-    const descTokens = countTokens(description);
-    const paramTokens = countTokens(parametersJson);
-    const tot = descTokens + paramTokens + countTokens(tool.function.name);
+
+  for (const tool of all) {
+    if (tool.kind === "function") {
+      const fn = tool.function;
+      const description = fn.description ?? "";
+      const parametersJson = JSON.stringify(fn.parameters ?? {});
+      const tot = definitionTokens(fn.name, description, parametersJson);
+      info.push({
+        kind: "function",
+        name: fn.name,
+        description,
+        parameters: parametersJson,
+        description_tokens: countTokens(description),
+        parameters_tokens: countTokens(parametersJson),
+        total_tokens: tot,
+        namespace: tool.namespace,
+      });
+      total += tot;
+      continue;
+    }
+
+    if (tool.kind === "namespace") {
+      const description = tool.description ?? "";
+      const parametersJson = JSON.stringify(tool.tools.map((t) => (t.kind === "function" ? t.function.name : t.type)));
+      const tot = definitionTokens(tool.name, description, parametersJson);
+      info.push({
+        kind: "namespace",
+        name: tool.name,
+        description,
+        parameters: parametersJson,
+        description_tokens: countTokens(description),
+        parameters_tokens: countTokens(parametersJson),
+        total_tokens: tot,
+      });
+      total += tot;
+      continue;
+    }
+
+    // Built-in / hosted tool (web_search, file_search, etc.)
+    const rawJson = JSON.stringify(tool.raw);
+    const tot = definitionTokens(tool.type, "", rawJson);
     info.push({
-      name: tool.function.name,
-      description,
-      parameters: parametersJson,
-      description_tokens: descTokens,
-      parameters_tokens: paramTokens,
+      kind: "builtin",
+      name: tool.type,
+      description: "",
+      parameters: rawJson,
+      description_tokens: 0,
+      parameters_tokens: countTokens(rawJson),
       total_tokens: tot,
     });
     total += tot;
   }
+
   return { info, totalTokens: total };
 }
 
