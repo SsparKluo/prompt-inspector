@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { getRecord, readRecords } from "../storage/jsonl.js";
 import { analyzeStructure, toTokenBreakdown } from "../analysis/structure.js";
 import { diffPrompts } from "../analysis/diff.js";
+import type { Tool } from "../openai/types.js";
 
 export const debugApp = new Hono();
 
@@ -66,11 +67,11 @@ debugApp.get("/requests/:id/analysis", async (c) => {
   });
 });
 
-function extractTools(rawBody: unknown): import("../openai/types.js").Tool[] | undefined {
+function extractTools(rawBody: unknown): Tool[] | undefined {
   if (rawBody == null || typeof rawBody !== "object") return undefined;
   const tools = (rawBody as Record<string, unknown>).tools;
-  if (!Array.isArray(tools)) return undefined;
-  return tools as import("../openai/types.js").Tool[];
+  if (!Array.isArray(tools) || tools.length === 0) return undefined;
+  return tools as Tool[];
 }
 
 // GET /debug/diff?a=id1&b=id2
