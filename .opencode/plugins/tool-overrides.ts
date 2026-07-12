@@ -18,6 +18,10 @@
 // ---------------------------------------------------------------------------
 // JSON Schemas shown to the LLM (snake_case parameter names).
 // These are full replacements for the auto-generated camelCase schemas.
+// Descriptions are adapted from Claude Code's tool prompts (captured via the
+// debug-provider mock); parameter names stay snake_case and are renamed to
+// camelCase by RENAMES before execution. Tools without a Claude equivalent
+// (glob, grep, lsp, question, todowrite, apply_patch) keep opencode's wording.
 // ---------------------------------------------------------------------------
 
 const SCHEMA = "https://json-schema.org/draft/2020-12/schema"
@@ -28,8 +32,9 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
       "Execute a bash command in a persistent shell session.",
       "",
       "Use `workdir` (not `cd ... && ...`) to run in another directory, and `/tmp/opencode` for work outside the workspace.",
-      "Prefer the specialized tools (read/edit/write/glob/grep) over shell file operations.",
-      "`timeout` is in milliseconds; defaults to 120000.",
+      "IMPORTANT: avoid this tool for `cat`, `head`, `tail`, `sed`, `awk`, or `echo`; prefer the dedicated tools (read/edit/write/glob/grep) unless you have verified they cannot do the job.",
+      "`timeout` is in milliseconds (default 120000).",
+      "Use the `gh` CLI for GitHub operations. Commit or push only when the user asks.",
     ].join("\n"),
     parameters: {
       $schema: SCHEMA,
@@ -50,9 +55,11 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
     description: [
       "Read a file or directory from the local filesystem.",
       "",
-      "Returns up to `limit` lines starting at `offset` (1-indexed), each prefixed `<line>: <content>`. Lines over 2000 chars are truncated.",
-      "Pass a directory path to list its entries (one per line, trailing `/` on subdirs).",
+      "`file_path` must be an absolute path. Pass a directory to list its entries (one per line, trailing `/` on subdirs).",
+      "Reads up to 2000 lines by default; each line is prefixed `<line>: <content>` (cat -n style). Lines over 2000 chars are truncated.",
+      "Optionally specify a line `offset` (1-indexed) and `limit`, but prefer reading the whole file by omitting these.",
       "Images and PDFs are returned as attachments. Call this in parallel for several files; prefer larger windows over many tiny slices.",
+      "Do NOT re-read a file you just edited to verify — Edit/Write would have errored if the change failed.",
     ].join("\n"),
     parameters: {
       $schema: SCHEMA,
@@ -70,7 +77,8 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
     description: [
       "Replace an exact string in a file.",
       "",
-      "The file must have been read first. `old_string` must match exactly, including indentation; it fails if not found, or if it matches multiple times.",
+      "You must Read the file in this conversation before editing, or the call will fail.",
+      "`old_string` must match the file exactly, including indentation; it fails if not found or if it matches multiple times. Strip the Read line prefix (`<n>: `) before matching.",
       "Set `replace_all` to true to replace every occurrence. Prefer this over rewriting whole files.",
     ].join("\n"),
     parameters: {
@@ -90,7 +98,8 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
     description: [
       "Write content to a file, overwriting it if it exists.",
       "",
-      "Existing files must be read first. Prefer editing over creating new files.",
+      "Use when creating a new file, or fully replacing one you have already Read. Overwriting an existing file you haven't Read will fail.",
+      "For partial changes, use edit instead. Prefer editing over creating new files.",
     ].join("\n"),
     parameters: {
       $schema: SCHEMA,
@@ -146,6 +155,8 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
     description: [
       "Run a multi-step task autonomously in a subagent.",
       "",
+      "Reach for this when you have independent work to run in parallel, or when answering would mean reading across several files — delegate it and keep the conclusion, not the file dumps. For a single-fact lookup where you already know the file, symbol, or value, search directly.",
+      "The agent's final message is returned to you as the tool result; it is not shown to the user — relay what matters.",
       "Set `subagent_type`, a short `description` (3-5 words), and a detailed `prompt` describing exactly what to do and what to return.",
       "Set `task_id` to resume a previous subagent session instead of starting fresh. Multiple tasks can be launched in one message; once delegated, don't duplicate the work.",
     ].join("\n"),
@@ -171,6 +182,7 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
       "Fetch a URL and return its content as `markdown` (default), `text`, or `html`.",
       "",
       "HTTP URLs are upgraded to HTTPS. Large results may be summarized. Read-only.",
+      "Fails on authenticated/private URLs — use an authenticated MCP tool or `gh` for those instead.",
     ].join("\n"),
     parameters: {
       $schema: SCHEMA,
@@ -191,10 +203,11 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
 
   websearch: {
     description: [
-      "Web search via the configured provider.",
+      "Search the web via the configured provider.",
       "",
+      "Returns result blocks with titles and URLs. Use the current year for recent queries.",
       "`num_results` (default 8); `type` = auto|fast|deep; `livecrawl` = fallback|preferred.",
-      "Use the current year for recent queries.",
+      "After answering from results, end with a \"Sources:\" list of the URLs you used as markdown links.",
     ].join("\n"),
     parameters: {
       $schema: SCHEMA,
@@ -261,6 +274,10 @@ const DEFINITIONS: Record<string, { description: string; parameters: object }> =
     description: [
       "Load a skill by `name` from the available skills listed in the system prompt,",
       "injecting its instructions and resources into the conversation.",
+      "",
+      "When users reference a \"slash command\" or \"/<something>\", they mean a skill — invoke it here.",
+      "Set `name` to the exact skill name (no leading slash). When a skill matches the request, invoke it BEFORE generating any other response about the task.",
+      "Only invoke a skill that appears in the available list; never guess a name from training data. Never mention a skill without calling this tool.",
     ].join("\n"),
     parameters: {
       $schema: SCHEMA,
