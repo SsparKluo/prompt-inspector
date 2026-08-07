@@ -237,7 +237,8 @@ docker compose up -d
 docker compose exec -it debug-test bash
 
 # Inside the container you can run any of the pre-installed agents:
-opencode              # uses /app/opencode.jsonc
+opencode              # v1 stable — uses /app/opencode.jsonc
+opencode2             # v2 beta (https://v2.opencode.ai/) — reads the same config
 pi                    # uses ~/.pi/agent/models.json copied from .pi/agent/models.json
 claude                # uses /app/.claude/settings.json
 codex                 # uses ~/.codex/config.toml written by entrypoint.sh
